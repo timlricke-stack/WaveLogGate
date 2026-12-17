@@ -6,6 +6,60 @@ Built with Go + [Wails v2](https://wails.io) + Svelte. Ships as a single self-co
 
 ---
 
+## Overview
+
+WavelogGate sits between your local station software and Wavelog. It listens for QSOs from your logging software, submits them to Wavelog, and keeps Wavelog and your radio in sync in both directions.
+
+### What it does
+
+| Direction | Feature |
+|---|---|
+| Inbound | Receives QSO log entries over UDP from WSJT-X, JTDX, JS8Call, FreeDV, and FLDigi, and submits them to Wavelog |
+| Inbound | Accepts QSY requests from Wavelog over HTTP(S) and retunes the radio |
+| Outbound | Broadcasts live radio status over WebSocket so Wavelog can display frequency, mode, and power |
+| Outbound | Optionally re-emits QSOs logged on the Wavelog site as ADIF datagrams to another UDP destination |
+| Control | Polls and controls the radio through FLRig, an external `rigctld`, or a WavelogGate-managed `rigctld` |
+| Control | Drives an antenna rotator through `rotctld`, following HF bearings or satellite az/el from Wavelog |
+
+### Architecture
+
+The app is a Wails desktop binary: a Go backend (`app.go` plus the `internal/` packages) with a Svelte frontend that talks to it over Wails events. The backend wires the subsystems together at startup and pushes a new active profile to each of them when you save or switch profiles.
+
+```
+WSJT-X / FreeDV / FLDigi ──UDP──▶ udp.Server ──▶ wavelog.Client ──▶ Wavelog
+                                                        ▲
+Wavelog ──HTTP(S) QSY──▶ qsy.Server ──▶ radio.Poller ────┘
+                              │              │
+                     FLRig / rigctld /       └──▶ ws.Hub ──WebSocket──▶ Wavelog clients
+                     hamlib.Manager
+
+Wavelog ──WebSocket──▶ ws.Hub ──▶ rotator.Client ──▶ rotctld
+                                └─▶ udp.Emit (QSO re-emit)
+```
+
+| Package | Responsibility |
+|---|---|
+| `udp` | UDP listener for QSO packets; parses WSJT-X binary and ADIF text, deduplicates, and forwards to the Wavelog client |
+| `adif` | ADIF parsing and formatting |
+| `wavelog` | Wavelog API client (`wavelog.Client`): submits QSOs, fetches stations, and reports results |
+| `queue` | Persistent retry queue for QSOs that fail transient submission (survives restarts) |
+| `qsy` | HTTP+HTTPS server on port 54321 that receives QSY requests from Wavelog and tunes the radio |
+| `radio` | Radio poller (`radio.Poller`): reads frequency/mode/power and sends tune commands to the selected backend |
+| `hamlib` | `hamlib.Manager`: locates, downloads, and supervises a managed `rigctld` process, plus model and serial-port helpers |
+| `rotator` | `rotator.Client`: connects to `rotctld` and moves the rotator based on follow mode |
+| `ws` | WebSocket hub on port 54322 (WSS on 54323): broadcasts radio status and receives bearings, satellite positions, and logged-QSO notifications from Wavelog |
+| `config` | Configuration and named profiles, validation, and persistence |
+| `cert` | Generates and installs the TLS certificate used by the HTTPS/WSS endpoints |
+| `notify` | Desktop notifications for QSO results |
+| `startmenu` | Creates a shortcut on first launch (Windows) |
+| `debug` | Diagnostic logging |
+
+The **frontend** renders the Configuration, Status, and Advanced views and subscribes to backend events for radio status, rotator state, QSO results, and queue depth.
+
+Start with the [User Manual](#user-manual) to configure Wavelog, radio control, and your logging software, or [Building from Source](#building-from-source) to compile it yourself.
+
+---
+
 ## Installation
 
 Pre-built packages are published with every [GitHub release](https://github.com/wavelog/WaveLogGate/releases).
